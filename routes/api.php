@@ -3,6 +3,7 @@
 use App\Http\Controllers\AuthTokenController;
 use App\Http\Controllers\OrderController;
 use App\Http\Controllers\ProductController;
+use App\Http\Resources\UserResource;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -11,7 +12,7 @@ Route::post('/auth/token', [AuthTokenController::class, 'store'])
 
 Route::middleware('auth:sanctum')->group(function () {
     Route::get('/auth/me', function (Request $request) {
-        return response()->json($request->user());
+        return UserResource::make($request->user());
     });
 
     Route::delete('/auth/token', [AuthTokenController::class, 'destroy']);

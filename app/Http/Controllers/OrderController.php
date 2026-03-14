@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Cache\ApiCache;
+use App\Http\Resources\OrderListResource;
+use App\Http\Resources\OrderResource;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
@@ -60,7 +62,9 @@ class OrderController extends Controller
         ApiCache::invalidateProductIndex();
         ApiCache::invalidateDashboard();
 
-        return response()->json($order, 201);
+        return OrderResource::make($order)
+            ->response()
+            ->setStatusCode(201);
     }
 
     public function index()
@@ -72,18 +76,7 @@ class OrderController extends Controller
             ->latest()
             ->paginate(15);
 
-        $orders->getCollection()->transform(function (Order $order) {
-            return [
-                'id' => $order->id,
-                'customer' => $order->customer?->name,
-                'total' => $order->total_amount,
-                'status' => $order->status,
-                'items_count' => $order->items_count,
-                'created_at' => $order->created_at,
-            ];
-        });
-
-        return response()->json($orders);
+        return OrderListResource::collection($orders);
     }
 
     public function filterByStatus(Request $request)
@@ -94,9 +87,12 @@ class OrderController extends Controller
 
         $orders = Order::query()
             ->where('status', $validated['status'])
+            ->with('customer:id,name')
+            ->withCount('items')
+            ->select(['id', 'customer_id', 'total_amount', 'status', 'created_at'])
             ->latest()
             ->paginate(15);
 
-        return response()->json($orders);
+        return OrderListResource::collection($orders);
     }
 }

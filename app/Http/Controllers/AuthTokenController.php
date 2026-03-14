@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Resources\AuthTokenResource;
+use App\Http\Resources\MessageResource;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,23 +30,19 @@ class AuthTokenController extends Controller
 
         $token = $user->createToken($validated['device_name'] ?? 'api-token');
 
-        return response()->json([
+        return AuthTokenResource::make([
             'token' => $token->plainTextToken,
             'token_type' => 'Bearer',
-            'user' => [
-                'id' => $user->id,
-                'name' => $user->name,
-                'email' => $user->email,
-            ],
-        ]);
+            'user' => $user,
+        ])->response();
     }
 
     public function destroy(Request $request): JsonResponse
     {
         $request->user()->currentAccessToken()?->delete();
 
-        return response()->json([
+        return MessageResource::make([
             'message' => 'Token revoked successfully.',
-        ]);
+        ])->response();
     }
 }

@@ -3,6 +3,10 @@
 namespace App\Http\Controllers;
 
 use App\Cache\ApiCache;
+use App\Http\Resources\DashboardResource;
+use App\Http\Resources\ProductResource;
+use App\Http\Resources\ProductSummaryResource;
+use App\Http\Resources\SalesReportItemResource;
 use App\Models\Category;
 use App\Models\Order;
 use App\Models\OrderItem;
@@ -23,17 +27,9 @@ class ProductController extends Controller
                 ->select(['id', 'name', 'price', 'stock', 'category_id'])
                 ->paginate(15);
 
-            $products->getCollection()->transform(function (Product $product) {
-                return [
-                    'id' => $product->id,
-                    'name' => $product->name,
-                    'price' => $product->price,
-                    'stock' => $product->stock,
-                    'category' => $product->category?->name,
-                ];
-            });
-
-            return $products->toArray();
+            return ProductSummaryResource::collection($products)
+                ->response()
+                ->getData(true);
         });
 
         return response()->json($payload);
@@ -50,23 +46,13 @@ class ProductController extends Controller
             ->select(['id', 'order_id', 'product_id', 'quantity', 'unit_price'])
             ->paginate(15);
 
-        $report->getCollection()->transform(function (OrderItem $item) {
-            return [
-                'order_id' => $item->order_id,
-                'product_name' => $item->product?->name,
-                'qty' => $item->quantity,
-                'total' => $item->quantity * (float) $item->unit_price,
-                'customer' => $item->order?->customer?->name,
-            ];
-        });
-
-        return response()->json($report);
+        return SalesReportItemResource::collection($report);
     }
 
     public function dashboard()
     {
         $payload = Cache::remember(ApiCache::dashboardKey(), now()->addMinutes(10), function () {
-            return [
+            return DashboardResource::make([
                 'total_products' => Product::query()->count(),
                 'total_orders' => Order::query()->count(),
                 'total_revenue' => Order::query()->sum('total_amount'),
@@ -75,7 +61,7 @@ class ProductController extends Controller
                     ->orderByDesc('sold_count')
                     ->limit(5)
                     ->get(['id', 'name', 'description', 'price', 'stock', 'sold_count', 'category_id']),
-            ];
+            ])->resolve();
         });
 
         return response()->json($payload);
@@ -88,7 +74,7 @@ class ProductController extends Controller
             ->orWhere('description', 'LIKE', '%'.$keyword.'%')
             ->get();
 
-        return response()->json($products);
+        return ProductResource::collection($products);
     }
 
     public function store(Request $request)
@@ -112,6 +98,8 @@ class ProductController extends Controller
         ApiCache::invalidateProductIndex();
         ApiCache::invalidateDashboard();
 
-        return response()->json($product, 201);
+        return ProductResource::make($product)
+            ->response()
+            ->setStatusCode(201);
     }
 }
