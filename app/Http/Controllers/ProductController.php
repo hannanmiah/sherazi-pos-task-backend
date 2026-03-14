@@ -2,78 +2,91 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Product;
+use App\Cache\ApiCache;
 use App\Models\Category;
 use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\Product;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 
 class ProductController extends Controller
 {
-    public function index()
+    public function index(Request $request)
     {
-        $products = Product::all();
+        $page = max(1, (int) $request->integer('page', 1));
+        $cacheKey = ApiCache::productsIndexPageKey($page);
 
-        $result = [];
-        foreach ($products as $product) {
-            $result[] = [
-                'id'       => $product->id,
-                'name'     => $product->name,
-                'price'    => $product->price,
-                'stock'    => $product->stock,
-                'category' => $product->category->name,
-            ];
-        }
+        $payload = Cache::remember($cacheKey, now()->addMinutes(10), function () {
+            $products = Product::query()
+                ->with('category:id,name')
+                ->select(['id', 'name', 'price', 'stock', 'category_id'])
+                ->paginate(15);
 
-        return response()->json($result);
+            $products->getCollection()->transform(function (Product $product) {
+                return [
+                    'id' => $product->id,
+                    'name' => $product->name,
+                    'price' => $product->price,
+                    'stock' => $product->stock,
+                    'category' => $product->category?->name,
+                ];
+            });
+
+            return $products->toArray();
+        });
+
+        return response()->json($payload);
     }
 
     public function salesReport()
     {
-        $orders = Order::all();
+        $report = OrderItem::query()
+            ->with([
+                'product:id,name',
+                'order:id,customer_id',
+                'order.customer:id,name',
+            ])
+            ->select(['id', 'order_id', 'product_id', 'quantity', 'unit_price'])
+            ->paginate(15);
 
-        $report = [];
-        foreach ($orders as $order) {
-            foreach ($order->items as $item) {
-                $report[] = [
-                    'order_id'     => $order->id,
-                    'product_name' => $item->product->name,
-                    'qty'          => $item->quantity,
-                    'total'        => $item->quantity * $item->product->price,
-                    'customer'     => $order->customer->name,
-                ];
-            }
-        }
+        $report->getCollection()->transform(function (OrderItem $item) {
+            return [
+                'order_id' => $item->order_id,
+                'product_name' => $item->product?->name,
+                'qty' => $item->quantity,
+                'total' => $item->quantity * (float) $item->unit_price,
+                'customer' => $item->order?->customer?->name,
+            ];
+        });
 
         return response()->json($report);
     }
 
     public function dashboard()
     {
-        $totalProducts = Product::all()->count();
-        $totalOrders   = Order::all()->count();
-        $totalRevenue  = Order::all()->sum('total_amount');
-        $categories    = Category::all();
+        $payload = Cache::remember(ApiCache::dashboardKey(), now()->addMinutes(10), function () {
+            return [
+                'total_products' => Product::query()->count(),
+                'total_orders' => Order::query()->count(),
+                'total_revenue' => Order::query()->sum('total_amount'),
+                'categories' => Category::query()->get(['id', 'name']),
+                'top_products' => Product::query()
+                    ->orderByDesc('sold_count')
+                    ->limit(5)
+                    ->get(['id', 'name', 'description', 'price', 'stock', 'sold_count', 'category_id']),
+            ];
+        });
 
-        $topProducts = Product::all()
-            ->sortByDesc('sold_count')
-            ->take(5)
-            ->values();
-
-        return response()->json([
-            'total_products' => $totalProducts,
-            'total_orders'   => $totalOrders,
-            'total_revenue'  => $totalRevenue,
-            'categories'     => $categories,
-            'top_products'   => $topProducts,
-        ]);
+        return response()->json($payload);
     }
 
     public function search(Request $request)
     {
-        $keyword  = $request->input('q');
-        $products = Product::where('name', 'LIKE', '%' . $keyword . '%')
-                           ->orWhere('description', 'LIKE', '%' . $keyword . '%')
-                           ->get();
+        $keyword = $request->input('q');
+        $products = Product::where('name', 'LIKE', '%'.$keyword.'%')
+            ->orWhere('description', 'LIKE', '%'.$keyword.'%')
+            ->get();
 
         return response()->json($products);
     }
@@ -81,13 +94,23 @@ class ProductController extends Controller
     public function store(Request $request)
     {
         $request->validate([
-            'name'        => 'required|string|max:255',
-            'price'       => 'required|numeric|min:0',
-            'stock'       => 'required|integer|min:0',
+            'name' => 'required|string|max:255',
+            'description' => 'nullable|string',
+            'price' => 'required|numeric|min:0',
+            'stock' => 'required|integer|min:0',
             'category_id' => 'required|exists:categories,id',
         ]);
 
-        $product = Product::create($request->all());
+        $product = Product::create($request->only([
+            'name',
+            'description',
+            'price',
+            'stock',
+            'category_id',
+        ]));
+
+        ApiCache::invalidateProductIndex();
+        ApiCache::invalidateDashboard();
 
         return response()->json($product, 201);
     }

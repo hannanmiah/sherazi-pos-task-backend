@@ -111,3 +111,90 @@ You will have a **15-minute live Q&A** where you will be asked:
 
 Good luck! 💪
 — Sherazi IT Team
+
+---
+
+## ✅ Completed Optimization Summary
+
+### What was fixed
+
+- Removed N+1 queries:
+  - `/api/products` now uses eager loading (`category`) + pagination.
+  - `/api/orders` now uses eager loading (`customer`) + `withCount(items)` + pagination.
+  - `/api/products/sales-report` now queries from `order_items` with eager-loaded `order.customer` and `product`, then paginates.
+- Added caching:
+  - `/api/products` page results are cached with versioned keys.
+  - `/api/products/dashboard` response is cached.
+  - Cache invalidation is wired on `POST /api/products` and `POST /api/orders`.
+- Added pagination (`15` per page) to:
+  - `/api/products`
+  - `/api/orders`
+  - `/api/products/sales-report`
+- Added DB transaction safety:
+  - `POST /api/orders` now runs inside `DB::transaction()`, with row-level product locking and validation failure rollback.
+- Fixed SQL injection risk:
+  - `/api/orders/filter` now validates status and uses Eloquent query builder (no raw string interpolation).
+- Fixed aggregation inefficiency:
+  - Dashboard now uses DB-level `count()`, `sum()`, and `orderByDesc()->limit()` instead of loading whole tables.
+- Added missing indexes:
+  - `products.name`
+  - `products.sold_count`
+  - `orders.status`
+
+### Before vs After benchmark (SQLite + database cache driver)
+
+Measured with an internal benchmark script against seeded data (500 products, 200 orders).
+
+| Endpoint | Before (queries / ms) | After cold (queries / ms) | After warm (queries / ms) |
+|---|---:|---:|---:|
+| `/api/products` | `501 / 36.22` | `7 / 25.98` | `2 / 7.90` |
+| `/api/orders` | `401 / 29.93` | `3 / 2.16` | `3 / 4.60` |
+| `/api/products/sales-report` | `968 / 59.67` | `5 / 0.81` | `5 / 0.96` |
+| `/api/products/dashboard` | `5 / 5.87` | `7 / 1.72` | `1 / 1.06` |
+
+> Note: with `CACHE_STORE=database`, warm cache requests still do a lightweight cache table lookup, but avoid the expensive product/order/category aggregate queries.
+
+### Bonus additions implemented
+
+- **Laravel Sanctum**
+  - Installed package and published config/migration.
+  - Added token endpoints:
+    - `POST /api/auth/token` (issues token, throttled by `auth-token`)
+    - `DELETE /api/auth/token` (revokes current token)
+  - Added protected route:
+    - `GET /api/auth/me` with `auth:sanctum`
+- **API rate limiting**
+  - Added named limiters in `AppServiceProvider`:
+    - `api`: `120/min` for authenticated users, `60/min` for guests (keyed by user id / IP)
+    - `auth-token`: `10/min` by IP
+  - Applied `throttle:api` to product/order API routes.
+- **Laravel Horizon**
+  - Installed package and scaffolded:
+    - `app/Providers/HorizonServiceProvider.php`
+    - `config/horizon.php`
+  - Horizon routes are now registered (`/horizon` and `/horizon/api/*`).
+
+#### How to use Sanctum token auth
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/auth/token \
+  -H "Accept: application/json" \
+  -d "email=sanctum-demo@example.com&password=password123&device_name=cli"
+```
+
+Then call protected route:
+
+```bash
+curl http://127.0.0.1:8000/api/auth/me \
+  -H "Accept: application/json" \
+  -H "Authorization: Bearer <TOKEN>"
+```
+
+#### Horizon note
+
+Horizon requires a Redis-backed queue connection (`QUEUE_CONNECTION=redis`) to run workers/monitoring effectively.  
+Start with:
+
+```bash
+php artisan horizon
+```

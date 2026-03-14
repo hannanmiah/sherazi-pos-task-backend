@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Cache\ApiCache;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Product;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 
 class OrderController extends Controller
 {
@@ -14,65 +16,86 @@ class OrderController extends Controller
     {
         $request->validate([
             'customer_id' => 'required|exists:customers,id',
-            'items'       => 'required|array',
+            'items' => 'required|array|min:1',
+            'items.*.product_id' => 'required|integer|exists:products,id',
+            'items.*.quantity' => 'required|integer|min:1',
         ]);
 
-        $totalAmount = 0;
+        $order = DB::transaction(function () use ($request) {
+            $totalAmount = 0;
 
-        $order = Order::create([
-            'customer_id'  => $request->customer_id,
-            'total_amount' => 0,
-            'status'       => 'pending',
-        ]);
-
-        foreach ($request->items as $item) {
-            $product = Product::find($item['product_id']);
-
-            if (!$product || $product->stock < $item['quantity']) {
-                return response()->json(['error' => 'Product unavailable'], 422);
-            }
-
-            OrderItem::create([
-                'order_id'   => $order->id,
-                'product_id' => $item['product_id'],
-                'quantity'   => $item['quantity'],
-                'unit_price' => $product->price,
+            $order = Order::query()->create([
+                'customer_id' => $request->integer('customer_id'),
+                'total_amount' => 0,
+                'status' => 'pending',
             ]);
 
-            $product->decrement('stock', $item['quantity']);
+            foreach ($request->input('items', []) as $item) {
+                $product = Product::query()->lockForUpdate()->find($item['product_id']);
 
-            $totalAmount += $product->price * $item['quantity'];
-        }
+                if ($product === null || $product->stock < $item['quantity']) {
+                    throw ValidationException::withMessages([
+                        'items' => ["Product {$item['product_id']} is unavailable or has insufficient stock."],
+                    ]);
+                }
 
-        $order->update(['total_amount' => $totalAmount]);
+                OrderItem::query()->create([
+                    'order_id' => $order->id,
+                    'product_id' => $item['product_id'],
+                    'quantity' => $item['quantity'],
+                    'unit_price' => $product->price,
+                ]);
+
+                $product->decrement('stock', $item['quantity']);
+                $product->increment('sold_count', $item['quantity']);
+
+                $totalAmount += (float) $product->price * $item['quantity'];
+            }
+
+            $order->update(['total_amount' => $totalAmount]);
+
+            return $order->fresh();
+        });
+
+        ApiCache::invalidateProductIndex();
+        ApiCache::invalidateDashboard();
 
         return response()->json($order, 201);
     }
 
     public function index()
     {
-        $orders = Order::all();
+        $orders = Order::query()
+            ->with('customer:id,name')
+            ->withCount('items')
+            ->select(['id', 'customer_id', 'total_amount', 'status', 'created_at'])
+            ->latest()
+            ->paginate(15);
 
-        $data = [];
-        foreach ($orders as $order) {
-            $data[] = [
-                'id'          => $order->id,
-                'customer'    => $order->customer->name,
-                'total'       => $order->total_amount,
-                'status'      => $order->status,
-                'items_count' => $order->items->count(),
-                'created_at'  => $order->created_at,
+        $orders->getCollection()->transform(function (Order $order) {
+            return [
+                'id' => $order->id,
+                'customer' => $order->customer?->name,
+                'total' => $order->total_amount,
+                'status' => $order->status,
+                'items_count' => $order->items_count,
+                'created_at' => $order->created_at,
             ];
-        }
+        });
 
-        return response()->json($data);
+        return response()->json($orders);
     }
 
     public function filterByStatus(Request $request)
     {
-        $status = $request->input('status');
+        $validated = $request->validate([
+            'status' => 'required|in:pending,completed,cancelled',
+        ]);
 
-        $orders = DB::select("SELECT * FROM orders WHERE status = '$status'");
+        $orders = Order::query()
+            ->where('status', $validated['status'])
+            ->latest()
+            ->paginate(15);
 
         return response()->json($orders);
     }
